@@ -7,9 +7,14 @@
     "port": 5000
   },
   "database": {
-    "type": "sqlite",
-    "path": "data/sakshi.db",
-    "echo": false
+    "type": "postgresql",
+    "host": "localhost",
+    "port": 5432,
+    "name": "sakshiai",
+    "username": "postgres",
+    "password": "ajmal123",
+    "echo": false,
+    "note": "This config file is for reference only. Actual database URL is set in app.py line 33"
   },
   "detection": {
     "confidence_threshold": 0.6,
