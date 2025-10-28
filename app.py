@@ -17,6 +17,7 @@ from pathlib import Path
 # Import custom modules
 from modules.people_counter import PeopleCounter
 from modules.queue_monitor import QueueMonitor
+from modules.bag_detection import BagDetection
 from modules.video_processor import VideoProcessor
 from modules.multi_module_processor import MultiModuleVideoProcessor
 from modules.database import DatabaseManager
@@ -51,6 +52,12 @@ app_configs = {
     'QueueMonitor': {
         'name': 'Queue Monitor', 
         'description': 'Monitor queue length and wait times',
+        'channels': {},
+        'status': 'online'
+    },
+    'BagDetection': {
+        'name': 'Bag Detection',
+        'description': 'Detect unattended baggage with alerts',
         'channels': {},
         'status': 'online'
     }
@@ -240,6 +247,8 @@ def start_channel():
             module = PeopleCounter(channel_id, socketio, db_manager)
         elif app_name == 'QueueMonitor':
             module = QueueMonitor(channel_id, socketio, db_manager, app)
+        elif app_name == 'BagDetection':
+            module = BagDetection(channel_id, socketio, db_manager, app)
         else:
             return jsonify({'success': False, 'error': 'Unknown app type'})
         
@@ -523,6 +532,42 @@ def get_all_configs(channel_id, app_name):
         })
     except Exception as e:
         logger.error(f"Error retrieving configurations: {e}")
+        return jsonify({'success': False, 'error': str(e)})
+
+@app.route('/api/update_bag_detection_config', methods=['POST'])
+def update_bag_detection_config():
+    """Update bag detection configuration"""
+    try:
+        data = request.json
+        channel_id = data.get('channel_id')
+        config = data.get('config', {})
+        
+        if not channel_id:
+            return jsonify({'success': False, 'error': 'Channel ID required'})
+        
+        # Update the active module if it exists
+        if channel_id in channel_modules and 'BagDetection' in channel_modules[channel_id]:
+            module = channel_modules[channel_id]['BagDetection']
+            module.update_config(config)
+            return jsonify({'success': True, 'message': 'Configuration updated'})
+        else:
+            return jsonify({'success': False, 'error': 'Bag detection not running on this channel'})
+            
+    except Exception as e:
+        logger.error(f"Error updating bag detection config: {e}")
+        return jsonify({'success': False, 'error': str(e)})
+
+@app.route('/api/get_bag_detection_stats/<channel_id>')
+def get_bag_detection_stats(channel_id):
+    """Get bag detection statistics"""
+    try:
+        if channel_id in channel_modules and 'BagDetection' in channel_modules[channel_id]:
+            module = channel_modules[channel_id]['BagDetection']
+            stats = module.get_statistics()
+            return jsonify({'success': True, 'stats': stats})
+        else:
+            return jsonify({'success': False, 'error': 'Bag detection not running'})
+    except Exception as e:
         return jsonify({'success': False, 'error': str(e)})
 
 # Socket.IO events

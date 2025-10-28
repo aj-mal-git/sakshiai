@@ -552,6 +552,102 @@
     </div>
 </div>
 
+<!-- Bag Detection Section -->
+<div class="container">
+    <div class="app-section">
+        <div class="app-header">
+            <h2>👜 Bag Detection</h2>
+            <div class="status">
+                <span class="online-dot"></span>
+                <span>Service Online</span>
+            </div>
+        </div>
+        <div class="app-content">
+            <div class="tab-nav">
+                <button class="tab-button active" onclick="openTab(event, 'BagDetection')">Live Monitoring</button>
+                <button class="tab-button" onclick="openTab(event, 'BagDetectionReports')">Analytics & Alerts</button>
+                <button class="tab-button" onclick="openTab(event, 'BagDetectionSettings')">Settings</button>
+            </div>
+            
+            <div id="BagDetection" class="tab-content active">
+                <div class="channel-controls">
+                    <select id="bd-channel-selector" class="channel-selector">
+                        <option value="">Select a video source...</option>
+                    </select>
+                    <button class="btn btn-primary" onclick="startAnalysisModule('BagDetection')">Start Bag Detection</button>
+                    <button class="btn" onclick="stopAnalysisModule('BagDetection')">Stop</button>
+                    <button class="btn" onclick="openBagSettingsModal()">⚙️ Configure Settings</button>
+                </div>
+                
+                <div class="info-box" style="margin: 20px 0;">
+                    <strong>ℹ️ Unattended Baggage Detection:</strong>
+                    <ul style="margin: 10px 0 0 20px; font-size: 0.9em;">
+                        <li>Detects bags (backpack, handbag, suitcase) and tracks their movement</li>
+                        <li>Identifies bags left stationary without nearby owners for extended periods</li>
+                        <li>Automatically records 4-second GIF when unattended bag is detected</li>
+                        <li>Alerts shown in real-time with bag location and duration</li>
+                        <li>Adjustable proximity threshold, time threshold, and alert cooldown</li>
+                    </ul>
+                </div>
+                
+                <div id="bd-video-grid" class="video-grid">
+                    <!-- Video streams will be added here dynamically -->
+                </div>
+            </div>
+            
+            <div id="BagDetectionReports" class="tab-content">
+                <h3>Unattended Baggage Alerts</h3>
+                
+                <div class="filter-controls" style="margin-bottom: 20px;">
+                    <select id="bag-alert-channel-filter" class="channel-selector" style="margin-right: 10px;">
+                        <option value="">All Channels</option>
+                    </select>
+                    <button class="btn" onclick="loadBagAlerts()">🔄 Refresh</button>
+                    <button class="btn" onclick="clearOldBagAlerts()">🗑️ Clear Old Alerts (7+ days)</button>
+                </div>
+                
+                <div id="bag-alerts-grid" class="alert-gifs-grid">
+                    <!-- Alert GIFs will be displayed here -->
+                    <p style="color: var(--text-secondary); text-align: center; padding: 40px;">
+                        Loading alerts...
+                    </p>
+                </div>
+            </div>
+            
+            <div id="BagDetectionSettings" class="tab-content">
+                <h3>Detection Settings</h3>
+                <div style="max-width: 600px;">
+                    <div class="setting-group">
+                        <label><strong>Time Threshold (seconds):</strong></label>
+                        <input type="number" id="bd-time-threshold" value="20" min="5" max="300" step="5" style="width: 100%; padding: 8px; margin-top: 5px;">
+                        <small>Minimum time a bag must be stationary to trigger alert</small>
+                    </div>
+                    
+                    <div class="setting-group" style="margin-top: 20px;">
+                        <label><strong>Proximity Threshold (pixels):</strong></label>
+                        <input type="number" id="bd-proximity-threshold" value="120" min="50" max="300" step="10" style="width: 100%; padding: 8px; margin-top: 5px;">
+                        <small>Maximum distance between bag and person to consider them together</small>
+                    </div>
+                    
+                    <div class="setting-group" style="margin-top: 20px;">
+                        <label><strong>Alert Cooldown (seconds):</strong></label>
+                        <input type="number" id="bd-alert-cooldown" value="60" min="30" max="300" step="10" style="width: 100%; padding: 8px; margin-top: 5px;">
+                        <small>Minimum time between repeated alerts for the same bag</small>
+                    </div>
+                    
+                    <div class="setting-group" style="margin-top: 20px;">
+                        <label><strong>Confidence Threshold:</strong></label>
+                        <input type="number" id="bd-confidence" value="0.35" min="0.1" max="0.9" step="0.05" style="width: 100%; padding: 8px; margin-top: 5px;">
+                        <small>Minimum detection confidence (lower = more detections but more false positives)</small>
+                    </div>
+                    
+                    <button class="btn btn-primary" onclick="saveBagSettings()" style="margin-top: 20px;">Save Settings</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
 <!-- ROI Editor Modal -->
 <div id="roiModal" class="modal">
     <div class="modal-content" style="max-width: 95%; max-height: 95vh;">
@@ -659,7 +755,8 @@
     const socket = io(`http://${window.location.hostname}:5000`);
     let activeChannels = {
         'PeopleCounter': {},
-        'QueueMonitor': {}
+        'QueueMonitor': {},
+        'BagDetection': {}
     };
     let sharedChannels = {};  // Track which channels are shared across modules
     
@@ -697,6 +794,7 @@
         loadAvailableChannels();
         loadRtspChannels();
         loadAlertGifs();
+        loadBagAlerts();  // Load bag detection alerts
         loadPCReportChannels();  // Load channels for People Counter reports
         setupSocketListeners();
         
@@ -740,13 +838,19 @@
             
             const pcSelector = document.getElementById('pc-channel-selector');
             const qmSelector = document.getElementById('qm-channel-selector');
+            const bdSelector = document.getElementById('bd-channel-selector');
             const alertFilter = document.getElementById('alert-channel-filter');
+            const bagAlertFilter = document.getElementById('bag-alert-channel-filter');
             
             // Clear existing options
             pcSelector.innerHTML = '<option value="">Select a channel...</option>';
             qmSelector.innerHTML = '<option value="">Select a channel...</option>';
+            if (bdSelector) bdSelector.innerHTML = '<option value="">Select a channel...</option>';
             if (alertFilter) {
                 alertFilter.innerHTML = '<option value="">All Channels</option>';
+            }
+            if (bagAlertFilter) {
+                bagAlertFilter.innerHTML = '<option value="">All Channels</option>';
             }
             
             // Add channels to selectors
@@ -757,23 +861,32 @@
                 
                 const option1 = new Option(displayName, channel.id);
                 const option2 = new Option(displayName, channel.id);
-                const option3 = alertFilter ? new Option(displayName, channel.id) : null;
+                const option3 = new Option(displayName, channel.id);
+                const option4 = alertFilter ? new Option(displayName, channel.id) : null;
+                const option5 = bagAlertFilter ? new Option(displayName, channel.id) : null;
                 
                 option1.dataset.type = channel.type;
                 option2.dataset.type = channel.type;
+                option3.dataset.type = channel.type;
                 
                 if (channel.rtsp_url) {
                     option1.dataset.rtspUrl = channel.rtsp_url;
                     option2.dataset.rtspUrl = channel.rtsp_url;
+                    option3.dataset.rtspUrl = channel.rtsp_url;
                 } else if (channel.path) {
                     option1.dataset.videoPath = channel.path;
                     option2.dataset.videoPath = channel.path;
+                    option3.dataset.videoPath = channel.path;
                 }
                 
                 pcSelector.add(option1);
                 qmSelector.add(option2);
-                if (alertFilter && option3) {
-                    alertFilter.add(option3);
+                if (bdSelector) bdSelector.add(option3);
+                if (alertFilter && option4) {
+                    alertFilter.add(option4);
+                }
+                if (bagAlertFilter && option5) {
+                    bagAlertFilter.add(option5);
                 }
             });
             
@@ -1297,6 +1410,146 @@
         }
     }
 
+    // ============= Bag Detection Functions =============
+    
+    // Load bag detection alerts
+    async function loadBagAlerts() {
+        try {
+            const channelFilter = document.getElementById('bag-alert-channel-filter').value;
+            const url = `/api/get_alert_gifs?alert_type=bag_unattended${channelFilter ? '&channel_id=' + channelFilter : ''}`;
+            
+            const response = await fetch(url);
+            const result = await response.json();
+            
+            if (result.success) {
+                displayBagAlerts(result.gifs);
+            } else {
+                console.error('Error loading bag alerts:', result.error);
+            }
+        } catch (error) {
+            console.error('Error loading bag alerts:', error);
+        }
+    }
+    
+    // Display bag alerts in grid
+    function displayBagAlerts(alerts) {
+        const grid = document.getElementById('bag-alerts-grid');
+        
+        if (!alerts || alerts.length === 0) {
+            grid.innerHTML = `
+                <div style="text-align: center; padding: 40px; color: var(--text-secondary);">
+                    <h3>📦 No Alerts Yet</h3>
+                    <p>No unattended baggage detected.</p>
+                    <p style="margin-top: 20px; font-size: 14px;">Start Bag Detection to monitor for unattended items.</p>
+                </div>
+            `;
+            return;
+        }
+        
+        grid.innerHTML = alerts.map(alert => `
+            <div class="alert-gif-card">
+                <div class="gif-preview">
+                    <img src="/static/alerts/${alert.gif_filename}" alt="Bag Alert" loading="lazy">
+                </div>
+                <div class="gif-info">
+                    <div class="gif-channel">
+                        <strong>📹 Channel:</strong> ${alert.channel_id}
+                    </div>
+                    <div class="gif-time">
+                        <strong>🕐 Time:</strong> ${new Date(alert.created_at).toLocaleString()}
+                    </div>
+                    <div class="gif-message">
+                        <strong>⚠️ Alert:</strong> ${alert.alert_message}
+                    </div>
+                    <div class="gif-stats">
+                        <span>📊 ${alert.frame_count} frames</span>
+                        <span>⏱️ ${alert.duration_seconds}s</span>
+                        <span>💾 ${(alert.file_size / 1024 / 1024).toFixed(2)} MB</span>
+                    </div>
+                </div>
+                <div class="gif-actions">
+                    <button class="btn btn-sm" onclick="downloadAlertGif('${alert.gif_filename}')">📥 Download</button>
+                    <button class="btn btn-sm btn-danger" onclick="deleteBagAlert(${alert.id})">🗑️ Delete</button>
+                </div>
+            </div>
+        `).join('');
+    }
+    
+    // Delete bag alert
+    async function deleteBagAlert(gifId) {
+        if (!confirm('Are you sure you want to delete this alert?')) {
+            return;
+        }
+        
+        try {
+            const response = await fetch(`/api/delete_alert_gif/${gifId}`, {
+                method: 'DELETE'
+            });
+            
+            const result = await response.json();
+            if (result.success) {
+                loadBagAlerts();
+            } else {
+                alert('Error deleting alert: ' + result.error);
+            }
+        } catch (error) {
+            console.error('Error deleting alert:', error);
+            alert('Failed to delete alert');
+        }
+    }
+    
+    // Clear old bag alerts
+    async function clearOldBagAlerts() {
+        if (!confirm('This will delete all bag alerts older than 7 days. Continue?')) {
+            return;
+        }
+        
+        try {
+            // This would call a cleanup endpoint
+            alert('Old bag alerts cleanup feature will be implemented soon');
+        } catch (error) {
+            console.error('Error clearing old bag alerts:', error);
+        }
+    }
+    
+    // Open bag settings modal
+    function openBagSettingsModal() {
+        // Settings are in the settings tab, so just switch to it
+        openTab({target: document.querySelector('[onclick*="BagDetectionSettings"]')}, 'BagDetectionSettings');
+    }
+    
+    // Save bag detection settings
+    async function saveBagSettings() {
+        const settings = {
+            time_threshold: parseFloat(document.getElementById('bd-time-threshold').value),
+            proximity_threshold: parseFloat(document.getElementById('bd-proximity-threshold').value),
+            alert_cooldown: parseFloat(document.getElementById('bd-alert-cooldown').value),
+            confidence: parseFloat(document.getElementById('bd-confidence').value)
+        };
+        
+        try {
+            const response = await fetch('/api/set_bag_settings', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    settings: settings
+                })
+            });
+            
+            const result = await response.json();
+            if (result.success) {
+                alert('Settings saved successfully!');
+            } else {
+                alert('Error saving settings: ' + result.error);
+            }
+        } catch (error) {
+            console.error('Error saving settings:', error);
+            alert('Failed to save settings');
+        }
+    }
+
     // Listen for real-time alert GIF creation
     socket.on('alert_gif_created', (data) => {
         console.log('New alert GIF created:', data);
@@ -1318,7 +1571,9 @@
 
     // Unified function to start analysis modules
     async function startAnalysisModule(appName) {
-        const selectorId = appName === 'PeopleCounter' ? 'pc-channel-selector' : 'qm-channel-selector';
+        const selectorId = appName === 'PeopleCounter' ? 'pc-channel-selector' : 
+                          appName === 'QueueMonitor' ? 'qm-channel-selector' : 
+                          'bd-channel-selector';
         const selector = document.getElementById(selectorId);
         const channelId = selector.value;
         
@@ -1464,7 +1719,9 @@
 
     // Video stream management
     function addVideoStream(appName, channelId, isShared = false, activeModules = []) {
-        const gridId = appName === 'PeopleCounter' ? 'pc-video-grid' : 'qm-video-grid';
+        const gridId = appName === 'PeopleCounter' ? 'pc-video-grid' : 
+                      appName === 'QueueMonitor' ? 'qm-video-grid' : 
+                      'bd-video-grid';
         const grid = document.getElementById(gridId);
         
         // Check if stream already exists
@@ -1478,7 +1735,9 @@
         
         const controls = appName === 'PeopleCounter' 
             ? `<button class="btn" onclick="openLineEditor('${appName}', '${channelId}')">Edit Counting Line</button>`
-            : `<button class="btn" onclick="openRoiEditor('${appName}', '${channelId}')">Configure Areas</button>`;
+            : appName === 'QueueMonitor'
+            ? `<button class="btn" onclick="openRoiEditor('${appName}', '${channelId}')">Configure Areas</button>`
+            : ``; // BagDetection doesn't need manual configuration
         
         const sharedIndicator = isShared 
             ? `<span class="status-indicator" style="background: rgba(255, 165, 0, 0.2); color: orange; margin-left: 10px;">

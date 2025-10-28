@@ -12,6 +12,7 @@ torch>=2.0.0
 torchvision>=0.15.0
 numpy==1.24.3
 Pillow==10.0.1
+deep-sort-realtime==1.3.2  # Object tracking for bag detection
 
 # Database
 SQLAlchemy==2.0.23
