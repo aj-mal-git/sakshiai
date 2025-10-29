@@ -12,7 +12,7 @@ from .yolo_detector import YOLODetector, PersonTracker
 logger = logging.getLogger(__name__)
 
 class PeopleCounter:
-    def __init__(self, channel_id, socketio, db_manager=None):
+    def __init__(self, channel_id, socketio, db_manager=None, app=None):
         """
         Initialize People Counter
         
@@ -20,10 +20,12 @@ class PeopleCounter:
             channel_id: Unique identifier for the video channel
             socketio: SocketIO instance for real-time updates
             db_manager: Database manager for storing counts
+            app: Flask application instance for database contextKeeping only last 10 seconds of data     
         """
         self.channel_id = channel_id
         self.socketio = socketio
         self.db_manager = db_manager
+        self.app = app
         
         # Initialize YOLO detector
         self.detector = YOLODetector(confidence_threshold=0.6)
@@ -123,10 +125,12 @@ class PeopleCounter:
             # Vertical line: check horizontal crossing
             line_x = line_start[0]  # Vertical line has same x for start and end
             
-            if previous_center[0] <= line_x < current_center[0]:
-                direction = 'in'  # Left to right
-            elif previous_center[0] >= line_x > current_center[0]:
-                direction = 'out'  # Right to left
+            # Right to Left = IN (crossing from right side to left side)
+            if previous_center[0] >= line_x > current_center[0]:
+                direction = 'in'  # Right to left
+            # Left to Right = OUT (crossing from left side to right side)
+            elif previous_center[0] <= line_x < current_center[0]:
+                direction = 'out'  # Left to right
                 
         elif self.counting_line['orientation'] == 'horizontal':
             # Horizontal line: check vertical crossing
@@ -197,15 +201,16 @@ class PeopleCounter:
                     logger.info(f"Person exited - Channel {self.channel_id}, Total OUT: {self.out_count}")
                 
                 # Update database
-                if self.db_manager:
+                if self.db_manager and self.app:
                     try:
-                        self.db_manager.update_footfall_count(self.channel_id, direction)
-                        self.db_manager.log_detection_event(
-                            self.channel_id,
-                            'PeopleCounter',
-                            f'person_{direction}',
-                            {'center': center, 'direction': direction}
-                        )
+                        with self.app.app_context():
+                            self.db_manager.update_footfall_count(self.channel_id, direction)
+                            self.db_manager.log_detection_event(
+                                self.channel_id,
+                                'PeopleCounter',
+                                f'person_{direction}',
+                                {'center': center, 'direction': direction}
+                            )
                     except Exception as e:
                         logger.error(f"Database update error: {e}")
                 
@@ -267,10 +272,10 @@ class PeopleCounter:
         
         # Draw direction labels
         if self.counting_line['orientation'] == 'vertical':
-            # Left side: IN, Right side: OUT
-            cv2.putText(annotated_frame, "LEFT→IN", (10, 30), 
+            # Right to Left = IN, Left to Right = OUT
+            cv2.putText(annotated_frame, "RIGHT→IN", (frame_width - 150, 30), 
                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-            cv2.putText(annotated_frame, "OUT←RIGHT", (frame_width - 150, 30), 
+            cv2.putText(annotated_frame, "OUT←LEFT", (10, 30), 
                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 165, 0), 2)
         else:
             # Top: IN, Bottom: OUT

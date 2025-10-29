@@ -43,7 +43,7 @@ except ImportError as e:
 logger = logging.getLogger(__name__)
 
 class YOLODetector:
-    def __init__(self, model_path='yolo11n.pt', confidence_threshold=0.5, device='auto'):
+    def __init__(self, model_path='models/yolo11n.pt', confidence_threshold=0.5, device='auto'):
         """
         Initialize YOLO detector
         

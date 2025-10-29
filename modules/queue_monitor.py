@@ -58,6 +58,10 @@ class QueueMonitor:
         self.counter_count = 0
         self.last_alert_time = None
         
+        # Alert condition tracking
+        self.alert_condition_start_time = None  # When the current alert condition first became true
+        self.alert_condition_sustained_duration = 5.0  # Must sustain for 5 seconds before alerting
+        
         # GIF recording tracking
         self.pending_gif_info = None  # Store completed GIF info waiting to be saved to DB
         
@@ -282,24 +286,52 @@ class QueueMonitor:
         """
         Check if alert conditions are met
         
+        Alert Conditions (must be sustained for 5 seconds):
+        1. Queue >= 3 people (regardless of counter staff)
+        2. Queue >= 1 people AND Counter = 0 people
+        
         Returns:
             Dictionary with alert information or None
         """
         current_time = datetime.now()
         
-        # Check cooldown period
-        if (self.last_alert_time and 
-            (current_time - self.last_alert_time).total_seconds() < self.settings['alert_cooldown']):
-            return None
+        # Check if either alert condition is currently true
+        condition1 = self.queue_count >= 3
+        condition2 = self.queue_count >= 1 and self.counter_count == 0
+        alert_condition_met = condition1 or condition2
         
-        # Check alert conditions
-        queue_threshold_exceeded = self.queue_count > self.settings['queue_alert_threshold']
-        counter_understaffed = self.counter_count <= self.settings['counter_threshold']
-        
-        if queue_threshold_exceeded and counter_understaffed:
+        if alert_condition_met:
+            # Start tracking when this condition first became true
+            if self.alert_condition_start_time is None:
+                self.alert_condition_start_time = current_time
+                logger.debug(f"Alert condition started: Queue={self.queue_count}, Counter={self.counter_count}")
+                return None  # Don't alert yet, condition just started
+            
+            # Check how long the condition has been sustained
+            sustained_duration = (current_time - self.alert_condition_start_time).total_seconds()
+            
+            if sustained_duration < self.alert_condition_sustained_duration:
+                # Condition not sustained long enough yet
+                logger.debug(f"Alert condition sustained for {sustained_duration:.1f}s (need {self.alert_condition_sustained_duration}s)")
+                return None
+            
+            # Check cooldown period
+            if (self.last_alert_time and 
+                (current_time - self.last_alert_time).total_seconds() < self.settings['alert_cooldown']):
+                return None
+            
+            # Condition has been sustained long enough - trigger alert!
+            # Determine which condition triggered the alert
+            if condition1 and condition2:
+                reason = f"Queue has {self.queue_count} people and no staff at counter"
+            elif condition1:
+                reason = f"Queue has {self.queue_count} people waiting (counter: {self.counter_count})"
+            else:  # condition2
+                reason = f"Queue has {self.queue_count} people but no staff at counter"
+            
             alert_info = {
                 'type': 'queue_alert',
-                'message': f"Queue has {self.queue_count} people but only {self.counter_count} at counter",
+                'message': reason,
                 'queue_count': self.queue_count,
                 'counter_count': self.counter_count,
                 'timestamp': current_time.isoformat(),
@@ -307,9 +339,15 @@ class QueueMonitor:
             }
             
             self.last_alert_time = current_time
+            # Reset the condition start time after alerting
+            self.alert_condition_start_time = None
             return alert_info
-        
-        return None
+        else:
+            # Alert condition is no longer met - reset tracking
+            if self.alert_condition_start_time is not None:
+                logger.debug(f"Alert condition ended before reaching threshold: Queue={self.queue_count}, Counter={self.counter_count}")
+                self.alert_condition_start_time = None
+            return None
     
     def process_frame(self, frame):
         """

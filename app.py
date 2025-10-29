@@ -18,6 +18,7 @@ from pathlib import Path
 from modules.people_counter import PeopleCounter
 from modules.queue_monitor import QueueMonitor
 from modules.bag_detection import BagDetection
+from modules.heatmap_processor import HeatmapProcessor
 from modules.video_processor import VideoProcessor
 from modules.multi_module_processor import MultiModuleVideoProcessor
 from modules.database import DatabaseManager
@@ -58,6 +59,12 @@ app_configs = {
     'BagDetection': {
         'name': 'Bag Detection',
         'description': 'Detect unattended baggage with alerts',
+        'channels': {},
+        'status': 'online'
+    },
+    'Heatmap': {
+        'name': 'Heatmap Analytics',
+        'description': 'Visualize crowd density and hotspots',
         'channels': {},
         'status': 'online'
     }
@@ -244,11 +251,13 @@ def start_channel():
         
         # Create and add the analysis module
         if app_name == 'PeopleCounter':
-            module = PeopleCounter(channel_id, socketio, db_manager)
+            module = PeopleCounter(channel_id, socketio, db_manager, app)
         elif app_name == 'QueueMonitor':
             module = QueueMonitor(channel_id, socketio, db_manager, app)
         elif app_name == 'BagDetection':
             module = BagDetection(channel_id, socketio, db_manager, app)
+        elif app_name == 'Heatmap':
+            module = HeatmapProcessor(channel_id, socketio, db_manager, app)
         else:
             return jsonify({'success': False, 'error': 'Unknown app type'})
         
@@ -408,6 +417,46 @@ def get_counting_line(app_name, channel_id):
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)})
 
+@app.route('/api/set_bag_settings', methods=['POST'])
+def set_bag_settings():
+    """Set bag detection settings (time threshold, proximity threshold, confidence)"""
+    data = request.json
+    app_name = 'BagDetection'
+    channel_id = data.get('channel_id')
+    time_threshold = data.get('time_threshold')
+    proximity_threshold = data.get('proximity_threshold')
+    confidence = data.get('confidence')
+    alert_cooldown = data.get('alert_cooldown')
+    
+    try:
+        if channel_id in channel_modules and app_name in channel_modules[channel_id]:
+            module = channel_modules[channel_id][app_name]
+            
+            # Update module configuration
+            if time_threshold is not None:
+                module.time_threshold = float(time_threshold)
+            if proximity_threshold is not None:
+                module.proximity_threshold = float(proximity_threshold)
+            if confidence is not None:
+                module.confidence = float(confidence)
+            if alert_cooldown is not None:
+                module.alert_cooldown = float(alert_cooldown)
+            
+            return jsonify({
+                'success': True,
+                'message': 'Bag detection settings updated successfully',
+                'settings': {
+                    'time_threshold': module.time_threshold,
+                    'proximity_threshold': module.proximity_threshold,
+                    'confidence': module.confidence,
+                    'alert_cooldown': module.alert_cooldown
+                }
+            })
+        
+        return jsonify({'success': False, 'error': 'Bag detection module not running on this channel'})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)})
+
 @app.route('/api/get_channel_status/<channel_id>')
 def get_channel_status(channel_id):
     """Get status of all modules running on a channel"""
@@ -479,6 +528,174 @@ def delete_alert_gif(gif_id):
         else:
             return jsonify({'success': False, 'error': 'Alert GIF not found'})
     except Exception as e:
+        return jsonify({'success': False, 'error': str(e)})
+
+@app.route('/api/clear_old_alerts', methods=['POST'])
+def clear_old_alerts():
+    """Clear old queue monitor and bag detection alert GIFs"""
+    data = request.json
+    days = data.get('days', 7)
+    alert_type = data.get('alert_type', 'all')  # 'queue_alert', 'bag_unattended', or 'all'
+    
+    try:
+        with app.app_context():
+            deleted_count = db_manager.cleanup_old_alert_gifs(max_age_days=days, alert_type=alert_type)
+        
+        return jsonify({
+            'success': True,
+            'deleted_count': deleted_count,
+            'message': f'Deleted {deleted_count} alerts older than {days} days'
+        })
+    except Exception as e:
+        logger.error(f"Error clearing old alerts: {e}")
+        return jsonify({'success': False, 'error': str(e)})
+
+# Heatmap Routes
+@app.route('/api/get_heatmap_snapshots')
+def get_heatmap_snapshots():
+    """Get heatmap snapshots with optional filtering"""
+    channel_id = request.args.get('channel_id')
+    limit = int(request.args.get('limit', 20))
+    
+    try:
+        snapshots = db_manager.get_heatmap_snapshots(channel_id, limit)
+        return jsonify({
+            'success': True,
+            'snapshots': snapshots,
+            'count': len(snapshots)
+        })
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)})
+
+@app.route('/api/delete_heatmap_snapshot/<int:snapshot_id>', methods=['DELETE'])
+def delete_heatmap_snapshot(snapshot_id):
+    """Delete a heatmap snapshot"""
+    try:
+        success = db_manager.delete_heatmap_snapshot(snapshot_id)
+        if success:
+            return jsonify({'success': True, 'message': 'Heatmap snapshot deleted successfully'})
+        else:
+            return jsonify({'success': False, 'error': 'Snapshot not found'})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)})
+
+@app.route('/api/capture_heatmap_snapshot', methods=['POST'])
+def capture_heatmap_snapshot():
+    """Manually capture a heatmap snapshot"""
+    data = request.json
+    channel_id = data.get('channel_id')
+    
+    if not channel_id:
+        return jsonify({'success': False, 'error': 'Channel ID is required'})
+    
+    try:
+        # Check if Heatmap module is running for this channel
+        if channel_id not in channel_modules or 'Heatmap' not in channel_modules[channel_id]:
+            return jsonify({'success': False, 'error': 'Heatmap not running on this channel'})
+        
+        heatmap_module = channel_modules[channel_id]['Heatmap']
+        
+        # Get snapshot frame from the module
+        snapshot_frame = heatmap_module.get_snapshot_frame()
+        
+        if snapshot_frame is None:
+            return jsonify({'success': False, 'error': 'Failed to capture snapshot'})
+        
+        # Save the snapshot
+        import cv2
+        import os
+        from datetime import datetime
+        
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"heatmap_{channel_id}_{timestamp}.jpg"
+        filepath = os.path.join('static/heatmaps', filename)
+        
+        # Ensure directory exists
+        os.makedirs('static/heatmaps', exist_ok=True)
+        
+        # Save image
+        cv2.imwrite(filepath, snapshot_frame)
+        
+        # Get file size
+        file_size = os.path.getsize(filepath)
+        
+        # Save to database
+        with app.app_context():
+            snapshot_id = db_manager.save_heatmap_snapshot(
+                channel_id=channel_id,
+                filename=filename,
+                filepath=filepath,
+                file_size=file_size
+            )
+        
+        return jsonify({
+            'success': True,
+            'message': 'Snapshot captured successfully',
+            'snapshot_id': snapshot_id,
+            'filename': filename
+        })
+        
+    except Exception as e:
+        logger.error(f"Error capturing heatmap snapshot: {e}")
+        return jsonify({'success': False, 'error': str(e)})
+
+@app.route('/api/clear_old_heatmap_snapshots', methods=['POST'])
+def clear_old_heatmap_snapshots():
+    """Clear old heatmap snapshots"""
+    data = request.json
+    days = data.get('days', 7)
+    
+    try:
+        with app.app_context():
+            deleted_count = db_manager.clear_old_heatmap_snapshots(days)
+        
+        return jsonify({
+            'success': True,
+            'deleted_count': deleted_count,
+            'message': f'Deleted {deleted_count} snapshots older than {days} days'
+        })
+    except Exception as e:
+        logger.error(f"Error clearing old heatmap snapshots: {e}")
+        return jsonify({'success': False, 'error': str(e)})
+
+@app.route('/api/set_heatmap_settings', methods=['POST'])
+def set_heatmap_settings():
+    """Set heatmap settings (decay rate, snapshot interval, intensity)"""
+    data = request.json
+    channel_id = data.get('channel_id')
+    decay_rate = data.get('decay_rate')
+    snapshot_interval = data.get('snapshot_interval')
+    intensity = data.get('intensity')
+    
+    if not channel_id:
+        return jsonify({'success': False, 'error': 'Channel ID is required'})
+    
+    try:
+        if channel_id not in channel_modules or 'Heatmap' not in channel_modules[channel_id]:
+            return jsonify({'success': False, 'error': 'Heatmap not running on this channel'})
+        
+        heatmap_module = channel_modules[channel_id]['Heatmap']
+        
+        # Update module settings
+        if decay_rate is not None:
+            heatmap_module.decay_rate = float(decay_rate)
+        if snapshot_interval is not None:
+            heatmap_module.snapshot_interval = int(snapshot_interval)
+        if intensity is not None:
+            heatmap_module.intensity = float(intensity)
+        
+        return jsonify({
+            'success': True,
+            'message': 'Heatmap settings updated successfully',
+            'settings': {
+                'decay_rate': heatmap_module.decay_rate,
+                'snapshot_interval': heatmap_module.snapshot_interval,
+                'intensity': heatmap_module.intensity
+            }
+        })
+        
+    except Exception as e:
+        logger.error(f"Error setting heatmap settings: {e}")
         return jsonify({'success': False, 'error': str(e)})
 
 # Configuration Management Routes

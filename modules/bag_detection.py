@@ -46,7 +46,7 @@ class BagDetection:
         self.app = app
         
         # Detection configuration
-        self.model_weight = "yolo11n.pt"
+        self.model_weight = "models/yolo11n.pt"
         self.conf_threshold = 0.35
         self.nms_iou = 0.45
         
