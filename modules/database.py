@@ -107,6 +107,18 @@ class DatabaseManager:
             duration_seconds = self.db.Column(self.db.Float)
             created_at = self.db.Column(self.db.DateTime, default=datetime.utcnow)
         
+        # Heatmap snapshots
+        class HeatmapSnapshot(self.db.Model):
+            __tablename__ = 'heatmap_snapshots'
+            
+            id = self.db.Column(self.db.Integer, primary_key=True)
+            channel_id = self.db.Column(self.db.String(50), nullable=False)
+            snapshot_filename = self.db.Column(self.db.String(255), nullable=False)
+            snapshot_path = self.db.Column(self.db.String(500), nullable=False)
+            hotspot_count = self.db.Column(self.db.Integer, default=0)
+            hotspots_data = self.db.Column(self.db.Text)  # JSON data with hotspot locations
+            created_at = self.db.Column(self.db.DateTime, default=datetime.utcnow)
+        
         # Store model classes for access
         self.DailyFootfall = DailyFootfall
         self.HourlyFootfall = HourlyFootfall
@@ -115,6 +127,7 @@ class DatabaseManager:
         self.DetectionEvent = DetectionEvent
         self.RTSPChannel = RTSPChannel
         self.AlertGif = AlertGif
+        self.HeatmapSnapshot = HeatmapSnapshot
     
     def update_footfall_count(self, channel_id, direction, count=1):
         """Update footfall counts for People Counter"""
@@ -131,9 +144,17 @@ class DatabaseManager:
         if not daily_record:
             daily_record = self.DailyFootfall(
                 channel_id=channel_id,
-                report_date=today
+                report_date=today,
+                in_count=0,
+                out_count=0
             )
             self.db.session.add(daily_record)
+        
+        # Ensure counts are not None
+        if daily_record.in_count is None:
+            daily_record.in_count = 0
+        if daily_record.out_count is None:
+            daily_record.out_count = 0
         
         if direction == 'in':
             daily_record.in_count += count
@@ -151,9 +172,17 @@ class DatabaseManager:
             hourly_record = self.HourlyFootfall(
                 channel_id=channel_id,
                 report_date=today,
-                hour=current_hour
+                hour=current_hour,
+                in_count=0,
+                out_count=0
             )
             self.db.session.add(hourly_record)
+        
+        # Ensure counts are not None
+        if hourly_record.in_count is None:
+            hourly_record.in_count = 0
+        if hourly_record.out_count is None:
+            hourly_record.out_count = 0
         
         if direction == 'in':
             hourly_record.in_count += count
@@ -480,7 +509,7 @@ class DatabaseManager:
             self.db.session.rollback()
             raise e
     
-    def cleanup_old_alert_gifs(self, max_age_days=30):
+    def cleanup_old_alert_gifs(self, max_age_days=30, alert_type='all'):
         """Clean up old alert GIF records and files"""
         try:
             import os
@@ -488,15 +517,25 @@ class DatabaseManager:
             
             cutoff_date = datetime.utcnow() - timedelta(days=max_age_days)
             
-            old_gifs = self.AlertGif.query.filter(
+            # Build query based on alert type
+            query = self.AlertGif.query.filter(
                 self.AlertGif.created_at < cutoff_date
-            ).all()
+            )
+            
+            # Filter by alert type if specified
+            if alert_type != 'all':
+                query = query.filter(self.AlertGif.alert_type == alert_type)
+            
+            old_gifs = query.all()
             
             removed_count = 0
             for gif in old_gifs:
                 # Delete file if exists
                 if os.path.exists(gif.gif_path):
-                    os.remove(gif.gif_path)
+                    try:
+                        os.remove(gif.gif_path)
+                    except:
+                        pass
                 
                 # Delete database record
                 self.db.session.delete(gif)
@@ -507,4 +546,111 @@ class DatabaseManager:
             
         except Exception as e:
             self.db.session.rollback()
+            logger.error(f"Error cleaning up old alert GIFs: {e}")
+            raise e
+    
+    def save_heatmap_snapshot(self, channel_id, snapshot_path, hotspot_count, hotspots):
+        """Save heatmap snapshot to database"""
+        try:
+            import os
+            
+            snapshot_filename = os.path.basename(snapshot_path)
+            file_size = os.path.getsize(snapshot_path) if os.path.exists(snapshot_path) else 0
+            
+            snapshot = self.HeatmapSnapshot(
+                channel_id=channel_id,
+                snapshot_filename=snapshot_filename,
+                snapshot_path=snapshot_path,
+                hotspot_count=hotspot_count,
+                hotspots_data=json.dumps(hotspots)
+            )
+            
+            self.db.session.add(snapshot)
+            self.db.session.commit()
+            
+            return snapshot.id
+            
+        except Exception as e:
+            self.db.session.rollback()
+            logger.error(f"Error saving heatmap snapshot: {e}")
+            raise e
+    
+    def get_heatmap_snapshots(self, channel_id=None, limit=20):
+        """Get heatmap snapshots from database"""
+        try:
+            query = self.HeatmapSnapshot.query
+            
+            if channel_id:
+                query = query.filter_by(channel_id=channel_id)
+            
+            snapshots = query.order_by(
+                self.HeatmapSnapshot.created_at.desc()
+            ).limit(limit).all()
+            
+            return [
+                {
+                    'id': snap.id,
+                    'channel_id': snap.channel_id,
+                    'snapshot_filename': snap.snapshot_filename,
+                    'snapshot_path': snap.snapshot_path,
+                    'hotspot_count': snap.hotspot_count,
+                    'hotspots': json.loads(snap.hotspots_data) if snap.hotspots_data else [],
+                    'created_at': snap.created_at.isoformat(),
+                    'snapshot_url': f'/static/heatmaps/{snap.snapshot_filename}'
+                } for snap in snapshots
+            ]
+            
+        except Exception as e:
+            logger.error(f"Error getting heatmap snapshots: {e}")
+            return []
+    
+    def delete_heatmap_snapshot(self, snapshot_id):
+        """Delete heatmap snapshot from database"""
+        try:
+            snapshot = self.HeatmapSnapshot.query.get(snapshot_id)
+            if snapshot:
+                # Delete the actual file
+                import os
+                if os.path.exists(snapshot.snapshot_path):
+                    os.remove(snapshot.snapshot_path)
+                
+                self.db.session.delete(snapshot)
+                self.db.session.commit()
+                return True
+            return False
+            
+        except Exception as e:
+            self.db.session.rollback()
+            raise e
+    def clear_old_heatmap_snapshots(self, days=7):
+        """Clear old heatmap snapshots older than specified days"""
+        try:
+            import os
+            from datetime import timedelta
+            
+            cutoff_date = datetime.utcnow() - timedelta(days=days)
+            
+            old_snapshots = self.HeatmapSnapshot.query.filter(
+                self.HeatmapSnapshot.created_at < cutoff_date
+            ).all()
+            
+            deleted_count = 0
+            for snapshot in old_snapshots:
+                # Delete file if exists
+                if os.path.exists(snapshot.snapshot_path):
+                    try:
+                        os.remove(snapshot.snapshot_path)
+                    except:
+                        pass
+                
+                # Delete database record
+                self.db.session.delete(snapshot)
+                deleted_count += 1
+            
+            self.db.session.commit()
+            return deleted_count
+            
+        except Exception as e:
+            self.db.session.rollback()
+            logger.error(f"Error clearing old heatmap snapshots: {e}")
             raise e
